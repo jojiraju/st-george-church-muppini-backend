@@ -361,26 +361,204 @@ app.get('/api/permissions', authenticate, (req, res) => {
 // ==========================================
 
 app.get('/api/register-family', authenticate, requirePermission('view_families'), (req, res) => {
-  const registrations = readJSON(REGISTRATIONS_FILE);
-  registrations.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
-  res.json({ success: true, count: registrations.length, data: registrations });
+  try {
+    const registrations = readJSON(REGISTRATIONS_FILE);
+
+    // Sort by submittedAt / registeredAt (newest first)
+    registrations.sort((a, b) => new Date(b.submittedAt || b.registeredAt || b.createdAt) - new Date(a.submittedAt || a.registeredAt || a.createdAt));
+
+    // Transform database structures to support both legacy and new schemas
+    const formattedData = registrations.map(record => {
+      // 1. Extract Head of Family and Spouse
+      const headFromMembers = record.members ? record.members.find(m => m.relation === 'Head of Family') : null;
+      const spouseFromMembers = record.members ? record.members.find(m => m.relation === 'Spouse') : null;
+
+      const familyHead = record.familyHead || record.headName || (headFromMembers ? headFromMembers.name : "");
+      const spouseName = record.spouseName || (spouseFromMembers ? spouseFromMembers.name : "");
+
+      // 2. Extract other family members (membersDetails) excluding Head & Spouse
+      let membersDetails = [];
+      if (record.membersDetails && record.membersDetails.length > 0) {
+        membersDetails = record.membersDetails;
+      } else if (record.members) {
+        membersDetails = record.members
+          .filter(m => m.relation !== 'Head of Family' && m.relation !== 'Spouse')
+          .map(m => ({
+            name: m.name,
+            relation: m.relation,
+            age: parseInt(m.age) || 0
+          }));
+      }
+
+      // 3. Reconstruct members list (including Head & Spouse) for legacy CMS UI
+      let members = [];
+      if (record.members && record.members.length > 0) {
+        members = record.members;
+      } else {
+        if (familyHead) {
+          members.push({ name: familyHead, relation: 'Head of Family', age: 40 });
+        }
+        if (spouseName) {
+          members.push({ name: spouseName, relation: 'Spouse', age: 35 });
+        }
+        membersDetails.forEach(m => {
+          members.push({
+            name: m.name,
+            relation: m.relation,
+            age: parseInt(m.age) || 0
+          });
+        });
+      }
+
+      // 4. Normalize other attributes
+      const headName = familyHead;
+      const contactPhone = record.contactPhone || record.phone || "";
+      const phone = contactPhone;
+      const emailAddress = record.emailAddress || record.email || "";
+      const email = emailAddress;
+      const houseName = record.houseName || (record.familyName ? record.familyName.replace(" Family", "") : "");
+      const familyName = record.familyName || (houseName ? `${houseName} Family` : `${familyHead} Family`);
+      const wardName = record.wardName || record.familyWard || "";
+      const familyWard = wardName;
+      const previousParish = record.previousParish || "";
+      const remarks = record.remarks || record.notes || "";
+      const notes = remarks;
+      const registeredAt = record.submittedAt || record.createdAt || record.registeredAt || new Date().toISOString();
+      const submittedAt = registeredAt;
+
+      return {
+        // Legacy UI Schema keys
+        id: record.id || record._id,
+        familyName,
+        headName,
+        familyWard,
+        phone,
+        email,
+        address: record.address || (houseName ? `${houseName} House, ${wardName}` : ""),
+        members,
+        status: record.status || 'Pending Approval',
+        submittedAt,
+        notes,
+
+        // New UI Schema keys
+        familyHead,
+        spouseName,
+        contactPhone,
+        emailAddress,
+        houseName,
+        wardName,
+        previousParish,
+        membersCount: (membersDetails.length + (spouseName ? 2 : 1)),
+        membersDetails,
+        remarks,
+        registeredAt
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      count: formattedData.length,
+      data: formattedData
+    });
+  } catch (error) {
+    console.error("Failed to fetch family directory:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch registrations",
+      error: error.message
+    });
+  }
 });
 
 app.post('/api/register-family', (req, res) => {
   // Public endpoint — no auth needed (submitted from public church website)
-  const newRegistration = req.body;
+  const data = req.body;
 
-  if (!newRegistration.familyName || !newRegistration.headName) {
-    return res.status(400).json({ success: false, error: 'Family Name and Head of Family Name are required.' });
+  // Extract keys from either legacy or new schema
+  const familyHead = data.familyHead || data.headName || '';
+  const spouseName = data.spouseName || '';
+  const houseName = data.houseName || '';
+  const familyName = data.familyName || (houseName ? `${houseName} Family` : `${familyHead} Family`);
+  const headName = familyHead;
+  const wardName = data.wardName || data.familyWard || '';
+  const familyWard = wardName;
+  const contactPhone = data.contactPhone || data.phone || '';
+  const phone = contactPhone;
+  const emailAddress = data.emailAddress || data.email || '';
+  const email = emailAddress;
+  const remarks = data.remarks || data.notes || '';
+  const notes = remarks;
+  const previousParish = data.previousParish || '';
+
+  if (!familyName || !headName) {
+    return res.status(400).json({ success: false, error: 'Family Head and Family Name (or House Name) are required.' });
   }
 
   const registrations = readJSON(REGISTRATIONS_FILE);
+
+  // Normalize structure for storage so it has all fields for both schemas
   const record = {
     id: `REG_${Date.now()}`,
-    ...newRegistration,
+    familyName,
+    headName,
+    familyWard,
+    phone,
+    email,
+    address: data.address || (houseName ? `${houseName} House, ${wardName}` : ''),
+    notes,
     status: 'Pending Approval',
-    submittedAt: new Date().toISOString()
+    submittedAt: new Date().toISOString(),
+    
+    // New schema fields explicitly stored
+    familyHead,
+    spouseName,
+    contactPhone,
+    emailAddress,
+    houseName,
+    wardName,
+    previousParish,
+    remarks,
+    registeredAt: new Date().toISOString(),
+    membersDetails: data.membersDetails || [],
+    members: data.members || []
   };
+
+  // Reconstruct legacy members list if empty, for old CMS compatibility
+  if ((!record.members || record.members.length === 0) && (familyHead || data.membersDetails)) {
+    record.members = [];
+    if (familyHead) {
+      record.members.push({ name: familyHead, relation: 'Head of Family', age: 40 });
+    }
+    if (spouseName) {
+      record.members.push({ name: spouseName, relation: 'Spouse', age: 35 });
+    }
+    if (data.membersDetails) {
+      data.membersDetails.forEach(m => {
+        record.members.push({
+          name: m.name,
+          relation: m.relation,
+          age: parseInt(m.age) || 0
+        });
+      });
+    }
+  }
+
+  // If old schema fields were sent but new schema details were empty, populate new fields
+  if (record.members && record.members.length > 0) {
+    const headFromMembers = record.members.find(m => m.relation === 'Head of Family');
+    const spouseFromMembers = record.members.find(m => m.relation === 'Spouse');
+    if (!record.familyHead) record.familyHead = record.headName || (headFromMembers ? headFromMembers.name : '');
+    if (!record.spouseName) record.spouseName = spouseFromMembers ? spouseFromMembers.name : '';
+    if (!record.membersDetails || record.membersDetails.length === 0) {
+      record.membersDetails = record.members
+        .filter(m => m.relation !== 'Head of Family' && m.relation !== 'Spouse')
+        .map(m => ({
+          name: m.name,
+          relation: m.relation,
+          age: parseInt(m.age) || 0
+        }));
+    }
+  }
 
   registrations.push(record);
   if (writeJSON(REGISTRATIONS_FILE, registrations)) {
@@ -393,29 +571,74 @@ app.post('/api/register-family', (req, res) => {
 app.post('/api/join-us', (req, res) => {
   // Public endpoint
   const data = req.body;
+  
   const familyHead = data.familyHead || data.headName || '';
+  const spouseName = data.spouseName || '';
   const houseName = data.houseName || '';
+  const familyName = data.familyName || (houseName ? `${houseName} Family` : `${familyHead} Family`);
+  const headName = familyHead;
   const wardName = data.wardName || data.familyWard || '';
+  const familyWard = wardName;
   const contactPhone = data.contactPhone || data.phone || '';
+  const phone = contactPhone;
   const emailAddress = data.emailAddress || data.email || '';
+  const email = emailAddress;
+  const remarks = data.remarks || data.notes || '';
+  const notes = remarks;
+  const previousParish = data.previousParish || '';
 
   if (!familyHead || !houseName || !wardName || !contactPhone) {
     return res.status(400).json({ success: false, error: 'Missing required fields.' });
   }
 
   const registrations = readJSON(REGISTRATIONS_FILE);
+
+  // Normalize structure for storage so it has all fields for both schemas
   const record = {
     id: `REG_${Date.now()}`,
-    familyName: data.familyName || `${houseName} Family (${familyHead})`,
-    headName: familyHead,
-    familyWard: wardName,
-    phone: contactPhone,
-    email: emailAddress,
-    address: data.address || `${houseName} House, ${wardName}`,
-    members: data.members || [{ name: familyHead, relation: 'Head of Family', age: 35 }],
+    familyName,
+    headName,
+    familyWard,
+    phone,
+    email,
+    address: data.address || (houseName ? `${houseName} House, ${wardName}` : ''),
+    notes,
     status: 'Pending Approval',
-    submittedAt: new Date().toISOString()
+    submittedAt: new Date().toISOString(),
+    
+    // New schema fields
+    familyHead,
+    spouseName,
+    contactPhone,
+    emailAddress,
+    houseName,
+    wardName,
+    previousParish,
+    remarks,
+    registeredAt: new Date().toISOString(),
+    membersDetails: data.membersDetails || [],
+    members: data.members || []
   };
+
+  // Reconstruct legacy members list if empty, for old CMS compatibility
+  if ((!record.members || record.members.length === 0) && (familyHead || data.membersDetails)) {
+    record.members = [];
+    if (familyHead) {
+      record.members.push({ name: familyHead, relation: 'Head of Family', age: 40 });
+    }
+    if (spouseName) {
+      record.members.push({ name: spouseName, relation: 'Spouse', age: 35 });
+    }
+    if (data.membersDetails) {
+      data.membersDetails.forEach(m => {
+        record.members.push({
+          name: m.name,
+          relation: m.relation,
+          age: parseInt(m.age) || 0
+        });
+      });
+    }
+  }
 
   registrations.push(record);
   if (writeJSON(REGISTRATIONS_FILE, registrations)) {
