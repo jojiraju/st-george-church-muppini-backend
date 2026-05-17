@@ -327,7 +327,7 @@ app.put('/api/users/:id', authenticate, requirePermission('manage_users'), async
   }
 });
 
-// DELETE /api/users/:id — deactivate a user (soft delete)
+// DELETE /api/users/:id — delete a user permanently
 app.delete('/api/users/:id', authenticate, requirePermission('manage_users'), (req, res) => {
   const { id } = req.params;
 
@@ -342,13 +342,12 @@ app.delete('/api/users/:id', authenticate, requirePermission('manage_users'), (r
     return res.status(404).json({ success: false, error: 'User not found.' });
   }
 
-  users[index].isActive = false;
-  users[index].updatedAt = new Date().toISOString();
+  const deletedUser = users.splice(index, 1)[0];
 
   if (writeJSON(USERS_FILE, users)) {
-    res.json({ success: true, message: `User "${users[index].displayName}" deactivated.` });
+    res.json({ success: true, message: `User "${deletedUser.displayName}" deleted permanently.` });
   } else {
-    res.status(500).json({ success: false, error: 'Failed to deactivate user.' });
+    res.status(500).json({ success: false, error: 'Failed to delete user.' });
   }
 });
 
