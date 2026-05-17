@@ -77,6 +77,17 @@ ensureFileExists(CONTACT_FILE);
 ensureFileExists(OFFERINGS_FILE);
 initUsersFile();
 
+// Root endpoint to verify API health
+app.get('/', (req, res) => {
+  res.json({
+    success: true,
+    message: "⛪ St. George Malankara Catholic Church CMS Backend API is Online!",
+    timestamp: new Date().toISOString(),
+    environment: isVercel ? 'Vercel Serverless' : 'Local Development',
+    status: "Healthy"
+  });
+});
+
 // ==========================================
 // HELPER FUNCTIONS
 // ==========================================
