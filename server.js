@@ -15,7 +15,8 @@ app.use(express.json());
 // ==========================================
 // DATA FILE SETUP
 // ==========================================
-const DATA_DIR = path.join(__dirname, 'data');
+const isVercel = process.env.VERCEL || process.env.NODE_ENV === 'production';
+const DATA_DIR = isVercel ? path.join('/tmp', 'data') : path.join(__dirname, 'data');
 const REGISTRATIONS_FILE = path.join(DATA_DIR, 'registrations.json');
 const CONTACT_FILE = path.join(DATA_DIR, 'contact.json');
 const OFFERINGS_FILE = path.join(DATA_DIR, 'offerings.json');
